@@ -10,7 +10,7 @@ import progressbar
 
 from os.path import exists
 from time import sleep
-from urllib.parse import quote_plus
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from colorama import Fore
 from colorama import Style
 from typing import (
@@ -134,7 +134,7 @@ DEFAULT_GOOGLE_CSE_BASE_URL = "https://www.googleapis.com/customsearch/v1"
 
 
 def resolve_cse_base_url(base_url: Optional[str] = None) -> str:
-    candidate = (base_url or os.environ.get("GOOGLE_CSE_BASE_URL") or DEFAULT_GOOGLE_CSE_BASE_URL).strip().rstrip("/")
+    candidate = (base_url or os.environ.get("GOOGLE_CSE_BASE_URL") or DEFAULT_GOOGLE_CSE_BASE_URL).strip()
     return candidate or DEFAULT_GOOGLE_CSE_BASE_URL
 
 
@@ -145,16 +145,17 @@ def google_search(search_term: str, gcse_id: str, api_key: str, debug:bool, site
 
         sleep(RATE_LIMIT_SLEEP)
 
-        other_args = ""
-        if kwargs:
-            for key, value in kwargs.items():
-                other_args += f"&{key}={value}"
+        endpoint = urlsplit(resolve_cse_base_url(base_url))
+        path = endpoint.path.rstrip("/")
+        if siterestrict and not path.endswith("/siterestrict"):
+            path = f"{path}/siterestrict"
 
-        endpoint = resolve_cse_base_url(base_url)
-        if siterestrict and not endpoint.endswith("/siterestrict"):
-            endpoint = f"{endpoint}/siterestrict"
-
-        url = f"{endpoint}?key={api_key}&cx={gcse_id}&q={quote_plus(search_term)}{other_args}"
+        # Preserve adapter-specific query parameters, but use the current search
+        # arguments rather than stale key/cx/q values embedded in the base URL.
+        params = dict(parse_qsl(endpoint.query, keep_blank_values=True))
+        params.update(kwargs)
+        params.update(key=api_key, cx=gcse_id, q=search_term)
+        url = urlunsplit(endpoint._replace(path=path, query=urlencode(params)))
 
         if debug:
             print(f"[d] Debug: {url}")
