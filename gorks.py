@@ -1,5 +1,6 @@
 import argparse
 import json
+import os
 import re
 import requests
 import random
@@ -9,6 +10,7 @@ import progressbar
 
 from os.path import exists
 from time import sleep
+from urllib.parse import quote_plus
 from colorama import Fore
 from colorama import Style
 from typing import (
@@ -128,9 +130,15 @@ EXTRA_DORKS = [
 
 # 100 requests per minute and api key, but each request takes some time so lets give some extra 100
 RATE_LIMIT_SLEEP = 60/200
+DEFAULT_GOOGLE_CSE_BASE_URL = "https://www.googleapis.com/customsearch/v1"
 
 
-def google_search(search_term: str, gcse_id: str, api_key: str, debug:bool, siterestrict:bool, **kwargs) -> Tuple[Optional[Dict[str, Any]], str]:
+def resolve_cse_base_url(base_url: Optional[str] = None) -> str:
+    candidate = (base_url or os.environ.get("GOOGLE_CSE_BASE_URL") or DEFAULT_GOOGLE_CSE_BASE_URL).strip().rstrip("/")
+    return candidate or DEFAULT_GOOGLE_CSE_BASE_URL
+
+
+def google_search(search_term: str, gcse_id: str, api_key: str, debug:bool, siterestrict:bool, base_url: Optional[str] = None, **kwargs) -> Tuple[Optional[Dict[str, Any]], str]:
         """
         Perform a search inside a google custom search engine ID
         """
@@ -142,10 +150,11 @@ def google_search(search_term: str, gcse_id: str, api_key: str, debug:bool, site
             for key, value in kwargs.items():
                 other_args += f"&{key}={value}"
 
-        if siterestrict:
-            url = f"https://www.googleapis.com/customsearch/v1/siterestrict?key={api_key}&cx={gcse_id}&q={search_term}{other_args}"
-        else:
-            url = f"https://www.googleapis.com/customsearch/v1?key={api_key}&cx={gcse_id}&q={search_term}{other_args}"
+        endpoint = resolve_cse_base_url(base_url)
+        if siterestrict and not endpoint.endswith("/siterestrict"):
+            endpoint = f"{endpoint}/siterestrict"
+
+        url = f"{endpoint}?key={api_key}&cx={gcse_id}&q={quote_plus(search_term)}{other_args}"
 
         if debug:
             print(f"[d] Debug: {url}")
@@ -156,7 +165,7 @@ def google_search(search_term: str, gcse_id: str, api_key: str, debug:bool, site
             if "Remote end closed connection without" in str(e):
                 print("Found 'Remote end closed connection without' error, retrying in 3 secs")
                 sleep(3)
-                return google_search(search_term=search_term, gcse_id=gcse_id, api_key=api_key, debug=debug, siterestrict=siterestrict, **kwargs)
+                return google_search(search_term=search_term, gcse_id=gcse_id, api_key=api_key, debug=debug, siterestrict=siterestrict, base_url=base_url, **kwargs)
 
             else:
                 print(f"Error performing request: {e}")
@@ -165,7 +174,7 @@ def google_search(search_term: str, gcse_id: str, api_key: str, debug:bool, site
         if "error" in res and "code" in res["error"] and int(res["error"]["code"]) == 429:
             print(f"429 code in google search. Sleeping 10s and retrying. Error: {res['error'].get('message', '')}")
             sleep(10)
-            return google_search(search_term=search_term, gcse_id=gcse_id, api_key=api_key, debug=debug, siterestrict=siterestrict, **kwargs)
+            return google_search(search_term=search_term, gcse_id=gcse_id, api_key=api_key, debug=debug, siterestrict=siterestrict, base_url=base_url, **kwargs)
 
         total_results = res['searchInformation']['totalResults'] if 'searchInformation' in res and 'totalResults' in res['searchInformation'] else 0
         items = res['items'] if "items" in res else []
@@ -178,24 +187,24 @@ def google_search(search_term: str, gcse_id: str, api_key: str, debug:bool, site
         return res, url
 
 
-def req_query(query: str, gcse_id: str, api_key: str, debug: bool, siterestrict:bool, start: int = 1, max_results: int = 20) -> Tuple[Optional[List[Any]], str]:
+def req_query(query: str, gcse_id: str, api_key: str, debug: bool, siterestrict:bool, start: int = 1, max_results: int = 20, base_url: Optional[str] = None) -> Tuple[Optional[List[Any]], str]:
         """
         Search a query inside a google custom search engine ID and if more results get them
         """
 
-        response, url = google_search(query, gcse_id, api_key, debug, siterestrict, num=10, start=start)
+        response, url = google_search(query, gcse_id, api_key, debug, siterestrict, base_url=base_url, num=10, start=start)
 
         if not response:
             return None, url
 
         results = response["items"]
         if int(response["totalResults"]) >= start+10 and start+10 < max_results: # Max of 20 results in total
-            results += req_query(query, gcse_id, api_key, debug, siterestrict, start=start+10, max_results=max_results)[0]
+            results += req_query(query, gcse_id, api_key, debug, siterestrict, start=start+10, max_results=max_results, base_url=base_url)[0]
 
         return results, url
 
 
-def check_dorks(gdork_list_name: str, gdork_list: List[Dict], gcse_id: str, api_key: str, debug:bool, siterestrict:bool, out_json_file:str) -> None:
+def check_dorks(gdork_list_name: str, gdork_list: List[Dict], gcse_id: str, api_key: str, debug:bool, siterestrict:bool, out_json_file:str, base_url: Optional[str] = None) -> None:
     print(f"Category: {Fore.GREEN}{gdork_list_name.upper()}{Style.RESET_ALL}!")
     print("")
 
@@ -220,7 +229,7 @@ def check_dorks(gdork_list_name: str, gdork_list: List[Dict], gcse_id: str, api_
 
         if debug:
             print(f"[d] Debug: {dork}")
-        results, url = req_query(dork, gcse_id, api_key, debug, siterestrict)
+        results, url = req_query(dork, gcse_id, api_key, debug, siterestrict, base_url=base_url)
 
         if not results:
             continue
@@ -259,6 +268,7 @@ def main():
     parser.add_argument('--dorks', help='Path to JSON dorks', required=True)
     parser.add_argument('--debug', help='Debug', default=False, action='store_true')
     parser.add_argument('--siterestrict', help='Use siterestrict api (the engine has less than 10 domains)', default=False, action='store_true')
+    parser.add_argument('--base-url', help='Custom CSE-compatible endpoint URL (or set GOOGLE_CSE_BASE_URL)', default=None)
     parser.add_argument('--json-file', help='Store json results in the indicated file')
 
     args = parser.parse_args()
@@ -268,6 +278,7 @@ def main():
     dorks_path = args.dorks
     debug = args.debug
     siterestrict = args.siterestrict
+    base_url = args.base_url
     out_json_file = args.json_file
 
     if not apikey_file and not api_key:
@@ -306,7 +317,7 @@ def main():
         if api_keys:
             api_key = random.choice(api_keys)
         
-        check_dorks(dork_list_name, dork_list, cseid, api_key, debug, siterestrict, out_json_file)
+        check_dorks(dork_list_name, dork_list, cseid, api_key, debug, siterestrict, out_json_file, base_url=base_url)
 
 
 if __name__ == "__main__":
